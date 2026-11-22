@@ -784,6 +784,48 @@ label.check {
 .upgrade p {
     margin: 0;
 }
+.upgrade .field-label {
+    width: 70px;
+    flex: none;
+}
+.upgrade input.mono {
+    min-width: 0;
+}
+
+/* ----- how a machine boots ----- */
+
+.selectable {
+    user-select: text;
+    -webkit-user-select: text;
+    cursor: text;
+}
+.wrap-any {
+    overflow-wrap: anywhere;
+    word-break: break-all;
+}
+.arg-list {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-right: 4px;
+}
+.arg {
+    font-family: var(--mono, ui-monospace, monospace);
+    font-size: 11.5px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--talos) 14%, transparent);
+    border: 1px solid color-mix(in srgb, var(--talos) 35%, transparent);
+    user-select: text;
+    -webkit-user-select: text;
+}
+.cmdline summary {
+    cursor: pointer;
+}
+.cmdline pre.out {
+    margin: 6px 0 0;
+    max-height: 160px;
+}
 
 /* ----- the modal ----- */
 

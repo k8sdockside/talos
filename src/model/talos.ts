@@ -443,6 +443,112 @@ export function installerImage(version: string, src: InstallSource): string {
     return `${src.factory}/${src.variant}/${src.schematic}:${tag}`;
 }
 
+/** An Image Factory schematic id: the sha256 of the schematic, 64 hex characters. */
+const SCHEMATIC_ID = /^[0-9a-f]{64}$/;
+
+/**
+ * The schematic id in what a person pasted: the id itself, an Image Factory
+ * link (`?schematic-id=`, or an `/image/<id>/...` download), or an installer
+ * image (`factory.talos.dev/metal-installer/<id>:v1.14.6`). '' when there is none.
+ */
+export function parseSchematic(input: string): string {
+    const text = input.trim();
+    if (!text) return '';
+    if (SCHEMATIC_ID.test(text.toLowerCase())) return text.toLowerCase();
+    try {
+        const url = new URL(text);
+        const q = url.searchParams.get('schematic-id') ?? url.searchParams.get('schematic') ?? '';
+        if (SCHEMATIC_ID.test(q.toLowerCase())) return q.toLowerCase();
+        const seg = url.pathname.split('/').find((s) => SCHEMATIC_ID.test(s.toLowerCase()));
+        if (seg) return seg.toLowerCase();
+        return '';
+    } catch {
+        // not a URL
+    }
+    const image = parseInstallerImage(text);
+    if (image?.factory && SCHEMATIC_ID.test(image.schematic)) return image.schematic;
+    return '';
+}
+
+/**
+ * The install source with another schematic. A machine installed from an
+ * installer that is not a factory's gets factory.talos.dev and its platform's
+ * installer, as a factory-built machine would have.
+ */
+export function withSchematic(src: InstallSource, schematic: string): InstallSource {
+    if (!schematic || schematic === src.schematic) return src;
+    if (src.schematic) return { ...src, schematic };
+    return {
+        ...src,
+        repository: '',
+        factory: 'factory.talos.dev',
+        variant: `${src.platform || 'metal'}-installer${src.secureBoot ? '-secureboot' : ''}`,
+        schematic,
+    };
+}
+
+/**
+ * The schematic's page on the Image Factory the machine was built by, where
+ * it can be looked at and changed into a new one.
+ */
+export function factoryPage(src: InstallSource, schematic: string, version: Version | null, arch: string): string {
+    const host = src.schematic && src.factory ? src.factory.split('/')[0]! : 'factory.talos.dev';
+    const platform = src.variant.replace(/-?installer(-secureboot)?$/, '') || src.platform || 'metal';
+    const q = new URLSearchParams({
+        target: platform === 'metal' ? 'metal' : 'cloud',
+        ...(version ? { version: version.raw.slice(1) } : {}),
+        arch: arch || 'amd64',
+        platform,
+        ...(schematic ? { 'schematic-id': schematic } : {}),
+    });
+    return `https://${host}/?${q.toString()}`;
+}
+
+/**
+ * Kernel arguments Talos puts on every machine's command line, or the
+ * bootloader or platform does. Anything else was asked for: in the
+ * schematic's `extraKernelArgs` or the machine config's
+ * `machine.install.extraKernelArgs`. Matched by the argument's name.
+ */
+const TALOS_KERNEL_ARGS = new Set([
+    'BOOT_IMAGE', 'initrd', 'init_on_alloc', 'slab_nomerge', 'pti', 'consoleblank', 'nvme_core.io_timeout',
+    'printk.devkmsg', 'ima_template', 'ima_appraise', 'ima_hash', 'selinux', 'module.sig_enforce',
+    'proc_mem.force_override', 'lockdown', 'talos.platform', 'talos.config', 'talos.board', 'console',
+    'talos.halt_if_installed', 'net.ifnames', 'earlyprintk', 'root', 'ro', 'rw', 'quiet',
+]);
+
+export interface KernelArg {
+    text: string;
+    name: string;
+    /** Not one Talos sets itself: one someone asked for. */
+    extra: boolean;
+}
+
+/** A kernel command line taken apart, quoted values kept whole. */
+export function kernelArgs(cmdline: string): KernelArg[] {
+    const out: KernelArg[] = [];
+    for (const m of cmdline.trim().matchAll(/(?:[^\s"]+|"[^"]*")+/g)) {
+        const text = m[0];
+        const name = text.split('=')[0]!;
+        out.push({ text, name, extra: !TALOS_KERNEL_ARGS.has(name) });
+    }
+    return out;
+}
+
+/**
+ * The bootloader the machine started from. A Unified Kernel Image is booted
+ * by systemd-boot (UEFI installs since Talos 1.10); GRUB puts
+ * `BOOT_IMAGE=/A/vmlinuz` on the command line, whose A or B is the slot.
+ */
+export function bootloaderOf(bootedWithUKI: boolean | undefined, cmdline: string): { name: string; detail: string } {
+    if (bootedWithUKI) return { name: 'systemd-boot', detail: 'booted a Unified Kernel Image (UEFI)' };
+    const image = /(?:^|\s)BOOT_IMAGE=(\S+)/.exec(cmdline)?.[1] ?? '';
+    const slot = /^\/?([AB])\//.exec(image)?.[1] ?? '';
+    if (image) return { name: 'GRUB', detail: slot ? `boot slot ${slot}` : image };
+    if (bootedWithUKI === false) return { name: 'GRUB', detail: 'not a Unified Kernel Image' };
+    return { name: '', detail: '' };
+}
+
 /** The version an installer image is tagged with; null when the tag is not one. */
 export function imageVersion(image: string): Version | null {
     const at = image.lastIndexOf(':');
@@ -922,6 +1028,8 @@ export interface SecuritySpec {
     secureBoot?: boolean;
     moduleSignatureEnforced?: boolean;
     selinuxState?: string;
+    /** Booted from a Unified Kernel Image: systemd-boot rather than GRUB. */
+    bootedWithUKI?: boolean;
 }
 
 /** The schematic id a machine was built from, from its "schematic" extension; '' when none. */

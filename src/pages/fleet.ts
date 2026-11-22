@@ -37,6 +37,12 @@ import {
     heldBackPrereleases,
     atBottom,
     fillHeight,
+    bootloaderOf,
+    factoryPage,
+    kernelArgs,
+    parseInstallerImage,
+    parseSchematic,
+    withSchematic,
 } from '../model/talos';
 import { TALOS_LOGO } from '../ui/logo';
 import { loadReleases, releasesText, releasesTitle } from '../ui/releases';
@@ -55,6 +61,7 @@ import {
     getEach,
     getOne,
     installImage,
+    kernelCmdline,
     message,
     run,
     text,
@@ -726,7 +733,7 @@ function kv(rows: [string, Child][]): HTMLElement {
 }
 
 async function overview(m: Machine, conn: Connection): Promise<Child> {
-    const [info, procs, mem, time, factory, platform, configImage] = await Promise.all([
+    const [info, procs, mem, time, factory, platform, configImage, cmdline] = await Promise.all([
         getOne<Record<string, string>>(conn, 'systeminformation', m.address).catch(() => []),
         getOne<Record<string, unknown>>(conn, 'processors', m.address).catch(() => []),
         getOne<{ sizeMiB?: number }>(conn, 'memorymodules', m.address).catch(() => []),
@@ -736,6 +743,7 @@ async function overview(m: Machine, conn: Connection): Promise<Child> {
         // machine.install.image, read by the app out of the machine config;
         // the rest of the config never reaches this page.
         installImage(conn, m.address).catch(() => null),
+        kernelCmdline(conn, m.address).catch(() => ''),
     ]);
     const ext = itemsOf(state.live.extensions, m.address) ?? [];
     const sec = itemsOf(state.live.security, m.address)?.[0]?.spec;
@@ -771,14 +779,48 @@ async function overview(m: Machine, conn: Connection): Promise<Child> {
             ? el('ul', { class: 'ext-list' }, ...realExtensions(ext).map((e) =>
                 el('li', { title: e.spec.metadata?.description ?? '' }, el('span', {}, e.spec.metadata?.name ?? '?'), el('span', { class: 'faint mono small' }, e.spec.metadata?.version ?? ''))))
             : el('p', { class: 'faint' }, 'None.'),
-        schematic ? el('p', { class: 'faint small mono', title: 'Image Factory schematic' }, `schematic ${schematic.slice(0, 16)}…`) : null,
+        ...bootSection(m, source, sec, cmdline),
     );
+}
+
+/** How the machine boots: its schematic, installer, bootloader and kernel arguments. */
+function bootSection(m: Machine, src: InstallSource, sec: SecuritySpec | undefined, cmdline: string): HTMLElement[] {
+    const loader = bootloaderOf(sec?.bootedWithUKI, cmdline);
+    const args = kernelArgs(cmdline);
+    const extra = args.filter((a) => a.extra);
+    const factoryLink = (label: string) =>
+        button(label, () => void k8sdockside.openUrl(factoryPage(src, src.schematic, m.talos, m.arch)), { class: 'link small', title: 'Open the schematic in the Image Factory, where a new one can be made from it' });
+    return [
+        el('h4', {}, 'Boot'),
+        kv([
+            ['Schematic', src.schematic
+                ? el('span', { class: 'wrap-any' }, el('span', { class: 'mono small selectable' }, src.schematic), ' ', factoryLink('Image Factory ↗'))
+                : el('span', { class: 'faint' }, 'none -- not built by an Image Factory ', factoryLink('Make one ↗'))],
+            ['Installed from', src.configImage ? el('span', { class: 'mono small selectable wrap-any', title: 'machine.install.image: the image the machine was first installed from; Talos does not change it on upgrade' }, src.configImage) : '—'],
+            ['Bootloader', loader.name ? el('span', {}, loader.name, loader.detail ? el('span', { class: 'faint' }, ` · ${loader.detail}`) : null) : '—'],
+            ['Kernel arguments', cmdline
+                ? el('span', {},
+                    extra.length
+                        ? el('span', { class: 'arg-list' }, ...extra.map((a) => el('code', { class: 'arg' }, a.text)))
+                        : el('span', { class: 'faint' }, 'none besides Talos’s own'),
+                    el('span', { class: 'faint small' }, ` · ${extra.length} of ${args.length} not set by Talos itself`))
+                : el('span', { class: 'faint' }, 'could not be read')],
+        ]),
+        cmdline
+            ? el('details', { class: 'cmdline' },
+                el('summary', { class: 'small faint' }, 'Full kernel command line'),
+                el('pre', { class: 'out wrap selectable' }, cmdline))
+            : null,
+    ].filter((x): x is HTMLElement => !!x);
 }
 
 /** Whether the upgrade panel offers alpha, beta and rc releases. Off until asked for. */
 let withPrereleases = false;
 
-const KIND_TEXT: Record<UpgradeOption['kind'], string> = { patch: 'patch', minor: 'next minor', prerelease: 'pre-release' };
+/** A version the panel offers: an upgrade, or the one the machine runs (for a new schematic). */
+type PanelOption = Omit<UpgradeOption, 'kind'> & { kind: UpgradeOption['kind'] | 'same' };
+
+const KIND_TEXT: Record<PanelOption['kind'], string> = { patch: 'patch', minor: 'next minor', prerelease: 'pre-release', same: 'running now (new schematic)' };
 
 /** Where this machine should go next, and the command that takes it there. */
 function upgradePanel(m: Machine, src: InstallSource): HTMLElement {
@@ -808,55 +850,95 @@ function upgradePanel(m: Machine, src: InstallSource): HTMLElement {
             : null,
     );
 
-    const options = upgradeOptions(m.talos, withPrereleases);
+    const upgrades = upgradeOptions(m.talos, withPrereleases);
     // Asking for pre-releases must never look like it did nothing: say which
     // exist and why they are not offered yet.
     const held = withPrereleases ? heldBackPrereleases(m.talos) : [];
     const heldLine = held.length
         ? el('p', { class: 'small tone-warn' }, held.map((h) => `${h.version} is not offered: ${h.reason}.`).join(' '))
-        : withPrereleases && !options.some((o) => o.kind === 'prerelease')
+        : withPrereleases && !upgrades.some((o) => o.kind === 'prerelease')
             ? el('p', { class: 'faint small' }, 'No pre-release newer than this machine.')
             : null;
-    if (!options.length) {
+    if (!m.talos) {
         return el('div', { class: `upgrade card-inner v-${s}` }, head,
-            el('p', { class: 'dim small' }, m.talos ? `Nothing newer to upgrade ${m.talos.raw} to${withPrereleases ? '' : ' among stable releases'}. Downgrades are not offered.` : 'The Talos version is not known.'),
-            el('div', { class: 'row' }, pre),
-            heldLine,
+            el('p', { class: 'dim small' }, 'The Talos version is not known.'),
             sourceLine,
         );
     }
 
+    // The version it runs is offered too: to change the schematic -- its
+    // extensions and kernel arguments -- without changing the version.
+    const options: PanelOption[] = [...upgrades, { version: m.talos.raw, kind: 'same', next: false }];
+    if (!upgrades.length) options[0]!.next = true;
+    const nothingNewer = upgrades.length
+        ? null
+        : el('p', { class: 'dim small' }, `Nothing newer to upgrade ${m.talos.raw} to${withPrereleases ? '' : ' among stable releases'}. Downgrades are not offered. A new schematic can still be installed at ${m.talos.raw}.`);
+
     const pick = el('select', { 'aria-label': 'Talos version', 'data-k8sdockside-keep': 'off' },
         ...options.map((o) => {
-            const opt = el('option', { value: o.version }, `${o.version} · ${KIND_TEXT[o.kind]}${o.next ? ' (next step)' : ''}`);
+            const opt = el('option', { value: o.version }, `${o.version} · ${KIND_TEXT[o.kind]}${o.next && o.kind !== 'same' ? ' (next step)' : ''}`);
             opt.selected = o.next;
             return opt;
         }),
     );
+    const schematicBox = el('input', {
+        type: 'text', class: 'mono grow', 'aria-label': 'Image Factory schematic', spellcheck: 'false', 'data-k8sdockside-keep': 'off',
+        placeholder: 'schematic ID, an Image Factory link, or an installer image',
+    });
+    schematicBox.value = src.schematic;
+    const schematicNote = el('p', { class: 'small faint' });
     const image = el('input', { type: 'text', class: 'mono grow', 'aria-label': 'Installer image', spellcheck: 'false', 'data-k8sdockside-keep': 'off' });
     const go = button('Upgrade…', () => void upgrade(), { class: 'btn primary' });
     const care = el('div', {});
+    const versionCare = el('div', {});
     const problem = el('p', { class: 'small tone-error', hidden: true });
     let ack: HTMLInputElement | null = null;
 
     const chosen = () => options.find((o) => o.version === pick.value)!;
+    /** The schematic the field names; '' when it is empty, null when it names none. */
+    const schematicWanted = (): string | null => {
+        const raw = schematicBox.value.trim();
+        if (!raw) return '';
+        return parseSchematic(raw) || null;
+    };
+    const imageSchematic = () => parseInstallerImage(image.value.trim())?.schematic ?? '';
     const check = () => {
         // The image can be edited, for an installer built some other way; its
-        // tag must still be newer than what runs.
+        // tag must not be older than what runs.
+        const wanted = schematicWanted();
         const tagged = imageVersion(image.value.trim());
-        const wrong = !tagged ? 'The image needs a version tag, like :v1.14.5.'
-            : m.talos && compareVersions(tagged, m.talos) <= 0 ? `${tagged.raw} is not newer than ${m.talos.raw}: downgrades are not offered.`
+        const same = !!tagged && compareVersions(tagged, m.talos!) === 0;
+        const changesSchematic = imageSchematic() !== src.schematic;
+        const wrong = wanted === null ? 'No schematic ID in that: paste the 64-character ID, an Image Factory link with schematic-id=, or a factory installer image.'
+            : !tagged ? 'The image needs a version tag, like :v1.14.5.'
+            : compareVersions(tagged, m.talos!) < 0 ? `${tagged.raw} is older than ${m.talos!.raw}: downgrades are not offered.`
             : '';
         problem.textContent = wrong;
         problem.hidden = !wrong;
+        replace(care, wrong ? null : changesSchematic
+            ? el('div', { class: 'callout warn' },
+                el('p', {}, el('strong', {}, same ? `A new schematic at ${m.talos!.raw}. ` : 'A new schematic as well as a new version. '),
+                    'The machine takes the new schematic’s extensions and kernel arguments: extensions it does not list are removed. The bootloader stays the one the machine was installed with.'))
+            : same
+                ? el('p', { class: 'small faint' }, `Same version and schematic: this reinstalls what ${m.name} runs now.`)
+                : null);
+        go.textContent = same ? 'Install…' : 'Upgrade…';
         go.disabled = !!wrong || (ack !== null && !ack.checked);
+    };
+    const compose = () => {
+        const wanted = schematicWanted();
+        if (wanted === null) return check();
+        schematicNote.textContent = wanted && wanted !== src.schematic
+            ? `New schematic ${wanted}${src.schematic ? ` (runs ${src.schematic} now)` : ''}`
+            : '';
+        image.value = installerImage(chosen().version, withSchematic(src, wanted));
+        check();
     };
     const choose = () => {
         const o = chosen();
-        image.value = installerImage(o.version, src);
         ack = null;
-        if (o.kind === 'patch') {
-            replace(care);
+        if (o.kind === 'patch' || o.kind === 'same') {
+            replace(versionCare);
         } else {
             const to = parseVersion(o.version)!;
             const line = `${to.major}.${to.minor}`;
@@ -865,7 +947,7 @@ function upgradePanel(m: Machine, src: InstallSource): HTMLElement {
             const box = el('input', { type: 'checkbox', 'data-k8sdockside-keep': 'off' }) as HTMLInputElement;
             on(box, 'change', check);
             ack = box;
-            replace(care, el('div', { class: `callout ${o.kind === 'prerelease' ? 'error' : 'warn'}` },
+            replace(versionCare, el('div', { class: `callout ${o.kind === 'prerelease' ? 'error' : 'warn'}` },
                 o.kind === 'prerelease'
                     ? el('p', {}, el('strong', {}, `${o.version} is a pre-release. `), 'Alpha, beta and rc releases are experimental: they can break the machine, and are not for clusters anyone depends on.')
                     : el('p', {}, el('strong', {}, `A new minor release, ${m.talos ? `${m.talos.major}.${m.talos.minor}` : ''} → ${line}. `),
@@ -877,39 +959,64 @@ function upgradePanel(m: Machine, src: InstallSource): HTMLElement {
                     o.kind === 'prerelease' ? ` I understand ${o.version} is experimental, and want it on ${m.name}` : ` I have read the ${line} upgrade notes`),
             ));
         }
-        check();
+        compose();
     };
     const upgrade = async () => {
         const o = chosen();
+        const tagged = imageVersion(image.value.trim());
+        const same = !!tagged && compareVersions(tagged, m.talos!) === 0;
+        const newSchematic = imageSchematic() !== src.schematic;
         await run(state.conn!, ['upgrade', '--image', image.value.trim()], m, {
-            title: `Upgrade ${m.name} to ${o.version}${o.kind === 'patch' ? '' : o.kind === 'minor' ? ' (new minor release)' : ' (pre-release)'}`,
+            title: same
+                ? newSchematic ? `Install a new schematic on ${m.name} (stays on ${m.talos!.raw})` : `Reinstall ${m.talos!.raw} on ${m.name}`
+                : `Upgrade ${m.name} to ${o.version}${o.kind === 'patch' ? '' : o.kind === 'minor' ? ' (new minor release)' : ' (pre-release)'}${newSchematic ? ' with a new schematic' : ''}`,
             danger: true,
             confirm: m.name,
         }).catch(declined);
     };
     on(pick, 'change', choose);
+    on(schematicBox, 'input', compose);
+    // A link or image pasted in becomes the bare id once it is taken.
+    on(schematicBox, 'change', () => {
+        const wanted = schematicWanted();
+        if (wanted) schematicBox.value = wanted;
+    });
     on(image, 'input', check);
     choose();
 
+    const factoryLink = button('Image Factory ↗', () => void k8sdockside.openUrl(factoryPage(src, schematicWanted() || src.schematic, parseVersion(chosen().version), m.arch)), {
+        class: 'link small',
+        title: 'Open this schematic in the Image Factory: change extensions, kernel arguments or bootloader there, then paste the new schematic ID or link here',
+    });
+    const reset = button('Reset', () => {
+        schematicBox.value = src.schematic;
+        compose();
+    }, { class: 'link small' });
+
     return el('div', { class: `upgrade card-inner v-${s}` }, head,
-        el('div', { class: 'row' }, pick, image, go),
+        nothingNewer,
+        el('div', { class: 'row' }, el('span', { class: 'field-label small faint' }, 'Version'), pick, el('span', { class: 'grow' }), go),
+        el('div', { class: 'row' }, el('span', { class: 'field-label small faint' }, 'Schematic'), schematicBox, factoryLink, reset),
+        schematicNote,
+        el('div', { class: 'row' }, el('span', { class: 'field-label small faint' }, 'Installer'), image),
         problem,
+        versionCare,
         care,
         el('div', { class: 'row' }, pre),
         heldLine,
         sourceLine,
         el('p', { class: 'faint small' }, src.schematic
-            ? 'The installer keeps this machine’s factory, installer and schematic -- and so its extensions -- and changes only the version. The machine drains, upgrades and reboots; watch it in the console.'
+            ? 'The installer keeps this machine’s factory and installer; the schematic is the one it runs unless you give another. The machine drains, upgrades and reboots; watch it in the console.'
             : src.repository
-                ? 'The installer is the one the machine config names, with only the version changed. Change the image if this machine needs extensions.'
-                : 'Change the image if this machine needs extensions or was installed from an installer of your own.'),
+                ? 'The installer is the one the machine config names, with only the version changed. Give a schematic if this machine needs extensions.'
+                : 'Give a schematic if this machine needs extensions, or change the image if it was installed from an installer of your own.'),
     );
 }
 
 /** Where each part of the installer image came from, in a line. */
 function sourceText(src: InstallSource): string {
     const schematic = src.schematic
-        ? ` · schematic ${src.schematic.slice(0, 12)}… ${src.schematicFrom === 'machine' ? 'from the running machine' : 'from the install image (as first installed)'}`
+        ? ` · schematic ${src.schematicFrom === 'machine' ? 'from the running machine' : 'from the install image (as first installed)'}`
         : '';
     if (src.from === 'config') {
         return src.repository

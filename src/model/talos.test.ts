@@ -54,6 +54,11 @@ import {
     publicAddresses,
     withTalosAddresses,
     heldBackPrereleases,
+    bootloaderOf,
+    factoryPage,
+    kernelArgs,
+    parseSchematic,
+    withSchematic,
 } from './talos';
 
 const v = (s: string) => parseVersion(s)!;
@@ -652,5 +657,58 @@ describe('log boxes', () => {
         expect(fillHeight(900, 300, 30, 240)).toBe(570);
         expect(fillHeight(900, 300.6, 30, 240)).toBe(569);
         expect(fillHeight(500, 300, 30, 240)).toBe(240);
+    });
+});
+
+describe('another schematic', () => {
+    const NEW = '5bb820755f64b70bed2951490ee96e8e89e8769b00298be9b9cb7a324ac7526c';
+    const OLD = 'dfae90cf1b6b0878aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+
+    it('finds the id in an id, a factory link, a download link or an installer image', () => {
+        expect(parseSchematic(NEW)).toBe(NEW);
+        expect(parseSchematic(`  ${NEW.toUpperCase()} `)).toBe(NEW);
+        expect(parseSchematic(`https://factory.talos.dev/?target=metal&version=1.14.6&arch=amd64&platform=metal&schematic-id=${NEW}`)).toBe(NEW);
+        expect(parseSchematic(`https://factory.talos.dev/image/${NEW}/v1.14.6/metal-amd64.iso`)).toBe(NEW);
+        expect(parseSchematic(`factory.talos.dev/metal-installer/${NEW}:v1.14.6`)).toBe(NEW);
+        expect(parseSchematic('dfae90cf1b6b')).toBe('');
+        expect(parseSchematic('https://factory.talos.dev/')).toBe('');
+        expect(parseSchematic('')).toBe('');
+    });
+
+    it('keeps the machine’s factory and installer, and changes only the schematic', () => {
+        const src = installSource({ schematicId: OLD }, { platform: 'metal' }, false, '', `factory.talos.dev/metal-installer/${OLD}:v1.14.0`);
+        expect(installerImage('v1.14.6', withSchematic(src, NEW))).toBe(`factory.talos.dev/metal-installer/${NEW}:v1.14.6`);
+        expect(withSchematic(src, '')).toBe(src);
+    });
+
+    it('moves a machine on the stock installer to the factory for its platform', () => {
+        const stock = installSource(undefined, { platform: 'nocloud' }, true, '');
+        expect(installerImage('v1.14.6', withSchematic(stock, NEW))).toBe(`factory.talos.dev/nocloud-installer-secureboot/${NEW}:v1.14.6`);
+        const own = installSource(undefined, { platform: 'metal' }, false, '', 'ghcr.io/siderolabs/installer:v1.14.0');
+        expect(installerImage('v1.14.6', withSchematic(own, NEW))).toBe(`factory.talos.dev/metal-installer/${NEW}:v1.14.6`);
+    });
+
+    it('links the schematic on its factory', () => {
+        const src = installSource({ schematicId: OLD }, { platform: 'metal' }, false, '', `factory.talos.dev/metal-installer/${OLD}:v1.14.0`);
+        expect(factoryPage(src, NEW, parseVersion('v1.14.6'), 'amd64'))
+            .toBe(`https://factory.talos.dev/?target=metal&version=1.14.6&arch=amd64&platform=metal&schematic-id=${NEW}`);
+        const hetzner = installSource({ schematicId: OLD }, { platform: 'hcloud' }, false, '');
+        expect(factoryPage(hetzner, OLD, null, 'arm64')).toBe(`https://factory.talos.dev/?target=cloud&arch=arm64&platform=hcloud&schematic-id=${OLD}`);
+    });
+});
+
+describe('how a machine boots', () => {
+    it('tells the arguments asked for from the ones Talos sets', () => {
+        const args = kernelArgs('BOOT_IMAGE=/A/vmlinuz init_on_alloc=1 slab_nomerge pti=on console=ttyS0 talos.platform=metal intel_iommu=on iommu=pt foo="a b" talos.dashboard.disabled=1');
+        expect(args.filter((a) => a.extra).map((a) => a.text)).toEqual(['intel_iommu=on', 'iommu=pt', 'foo="a b"', 'talos.dashboard.disabled=1']);
+        expect(args).toHaveLength(10);
+        expect(kernelArgs('')).toEqual([]);
+    });
+
+    it('names the bootloader', () => {
+        expect(bootloaderOf(true, '')).toEqual({ name: 'systemd-boot', detail: 'booted a Unified Kernel Image (UEFI)' });
+        expect(bootloaderOf(undefined, 'BOOT_IMAGE=/B/vmlinuz talos.platform=metal')).toEqual({ name: 'GRUB', detail: 'boot slot B' });
+        expect(bootloaderOf(false, 'talos.platform=metal').name).toBe('GRUB');
+        expect(bootloaderOf(undefined, 'talos.platform=metal').name).toBe('');
     });
 });

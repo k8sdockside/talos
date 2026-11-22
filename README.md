@@ -13,7 +13,10 @@ clusters running [Talos Linux](https://www.talos.dev/) 1.12 to 1.15.
   machine in a list beside it -- searchable by name or address, grouped into
   control plane and workers, ↑/↓ or ‹/› to move between them, Esc back to
   Nodes -- so it works the same for 3 machines or 100. Overview (hardware,
-  security, extensions, Image Factory schematic), services with logs and
+  security, extensions, and Boot: the full Image Factory schematic ID with a
+  link to it on the factory, the image it was installed from, the bootloader
+  (systemd-boot or GRUB, and GRUB's slot) and the kernel arguments not set by
+  Talos itself, with the whole command line a click away), services with logs and
   restart, logs (with line wrapping), kernel messages, network, disks and
   volumes, and etcd on the control plane. Logs and kernel messages run to the
   bottom of the window and open, and read again, at their latest lines --
@@ -27,7 +30,10 @@ clusters running [Talos Linux](https://www.talos.dev/) 1.12 to 1.15.
   image is the one it was first installed from, and Talos does not update it
   on upgrade. On an app older than 0.1.33, which cannot read that field, the
   installer is assumed from the platform Talos detected (`platformmetadata`)
-  and the panel says to check it. Never a downgrade;
+  and the panel says to check it. **Another schematic**: paste a schematic ID,
+  an Image Factory link (`?schematic-id=…`) or a factory installer image into
+  the panel's Schematic field, at a newer version or at the one the machine
+  runs -- which is how extensions or kernel arguments are changed. Never a downgrade;
   one minor at a time, and only from the newest patch; a new minor asks you to
   confirm you have read its upgrade notes, and alpha, beta and rc releases are
   hidden until asked for and need an extra confirmation. Also reboot, shut

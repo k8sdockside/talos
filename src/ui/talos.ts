@@ -240,6 +240,22 @@ export async function installImage(conn: Connection, node: string): Promise<stri
     return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
+/**
+ * The kernel command line the machine booted with: the `kernelcmdline`
+ * resource, else /proc/cmdline on a Talos without it. '' when neither answers.
+ */
+export async function kernelCmdline(conn: Connection, node: string): Promise<string> {
+    const items = await getOne<{ cmdline?: string }>(conn, 'kernelcmdline', node).catch(() => []);
+    const fromResource = items[0]?.spec.cmdline?.trim();
+    if (fromResource) return fromResource;
+    const out = await exec(conn, ['read', '/proc/cmdline'], [node]).catch(() => null);
+    return out && out.code === 0 ? stripPrefix(out.stdout, node).trim() : '';
+}
+
+function stripPrefix(out: string, node: string): string {
+    return out.startsWith(node + ': ') ? out.slice(node.length + 2) : out;
+}
+
 /** A text command's output. Rejects with talosctl's words when it fails outright. */
 export async function text(conn: Connection, args: string[], nodes: string[]): Promise<string> {
     const out = await exec(conn, args, nodes);

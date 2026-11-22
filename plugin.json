@@ -42,6 +42,8 @@
                     "get securitystate **",
                     "get imagefactoryschematic **",
                     "get platformmetadata **",
+                    "get kernelcmdline **",
+                    "read /proc/cmdline **",
                     {
                         "command": "get machineconfig **",
                         "extract": {
